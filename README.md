@@ -5,7 +5,9 @@ A small program you install on a machine (a Linux VM, a Mac mini, later Windows)
 back as they happen, and manage it remotely. Kanvas's agents use it to write code, run builds, use a
 browser or a desktop app on a real machine, with no person at the keyboard.
 
-> **Status:** design approved for a first version, no code yet.
+> **Status:** beta (`0.1.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
+> command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`) and the
+> service installer work; the opencode worker is next.
 
 ## How it works
 
@@ -37,6 +39,9 @@ work is a **worker** behind it, and is expected to be replaced as better tools c
 | Coding agent | [opencode](https://opencode.ai) | Claude Code, Codex (over ACP) |
 | Browser | Playwright / Chrome DevTools MCP | a better browser MCP |
 | Desktop | [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) controllers | Opensky, OS automation, a vendor API |
+| Terminal | a live shell session in the agent | NOCA terminal controller |
+| Apple builds | `xcodebuild`, `xcrun simctl` | Fastlane, Tuist |
+| Note taker | the company's note-taker app (e.g. Granola) | local recording + speech-to-text |
 | Isolation | Docker / Podman | microVMs, OpenShell |
 
 - Kanvas never talks to a worker directly, only to kanvas-agent. Workers listen on localhost only.
@@ -47,39 +52,140 @@ work is a **worker** behind it, and is expected to be replaced as better tools c
 
 Swapping a worker means a new adapter in this repo. Kanvas and the enrolled machines don't change.
 
+## Install (one command)
+
+```bash
+kanvas-agent install --app <app key>                                   # asks Email: and Password:
+kanvas-agent install --app <app key> --admin --location <branch uuid>  # asks Kanvas admin key:
+```
+
+`install` does everything, with no sudo and no Homebrew:
+
+1. Enrolls the machine if it has no config yet (the same flow as `login`, or `enroll` with `--admin`).
+2. Creates the workspace folder, `~/.kanvas` by default (`--workspace DIR` to change it; also accepted
+   by `login` and `enroll`).
+3. Says hello and downloads the runtimes Kanvas lists for this machine (node, opencode, ...) into the
+   workspace. Each download is HTTPS only, capped at 1 GiB and checked against its sha256 before it is
+   unpacked; a runtime already installed at the same version is skipped.
+4. Installs and starts the background service (below).
+5. Asks Kanvas whether the machine is ready and prints `Ready for coding.` or what is missing.
+
+Running it again is safe: it keeps the existing enrollment and only downloads what changed. The service
+also re-checks the runtimes in the background each time it connects.
+
 ## Enrolling a machine
 
-A machine is always tied to a company. An admin enrolls it once:
+A machine is always tied to a company. There are two ways to enroll it:
+
+Both talk to `https://graphapi.kanvas.dev` by default. `--kanvas <url>` is only needed for a
+self-hosted Kanvas. `--location` is the uuid of the company branch the machine belongs to.
+
+**Log in with your Kanvas account** (any user, on their own computer):
 
 ```bash
-kanvas-agent enroll --kanvas https://<kanvas api> --app-key <app key> --company <company uuid>
-# paste the admin's Kanvas token when asked
+kanvas-agent login --app <app key> [--location <branch uuid>] [--name <machine name>]
+# Email: and Password: are asked in the terminal (or read line by line from stdin when piped)
 ```
 
-1. The admin's Kanvas token is read from the terminal, checked by Kanvas, and never saved.
-2. Kanvas checks the user is an admin of that company, registers the machine under it, and returns a
-   **machine credential**.
-3. The agent saves only the Kanvas URL, app key, machine id and machine credential (readable by its own
-   user only). Every later call uses that credential.
-4. Revoking the machine in Kanvas cuts it off. Moving it to another company means enrolling it again.
+The machine becomes your **personal machine** in your current company (or the company of the branch
+you pass): only your tasks and agents run on it, unless a company admin shares it with the whole company.
 
-Then install it as a service (systemd on Linux, launchd on macOS):
+**Admin key + branch** (scripts, fleets, a machine set up for someone else):
 
 ```bash
-kanvas-agent install
+kanvas-agent enroll --app <app key> --location <branch uuid> [--name <machine name>]
+# Kanvas admin key: is asked in the terminal (or read from stdin when piped)
 ```
+
+The machine becomes a **company machine**: any of the company's agents can be given work on it.
+
+The machine name defaults to the hostname. `--config <path>` changes where the credential is saved
+(default `~/.kanvas-agent/config.json`).
+
+Either way:
+
+1. Your Kanvas token is used for that one call and never saved on the machine.
+2. Kanvas registers the machine under the company and returns a **machine credential**.
+3. The agent saves only the Kanvas URL, app key, machine id, machine name, workspace folder and machine
+   credential (`~/.kanvas-agent/config.json`, mode 0600). Every later call uses that credential.
+4. Revoking the machine in Kanvas cuts it off: the agent logs `machine token rejected; enroll this
+   machine again` and exits. Moving it to another company means enrolling it again.
+
+Then start it:
+
+```bash
+kanvas-agent run            # stays in the foreground, logs to stderr, Ctrl-C to stop
+kanvas-agent status         # Kanvas URL, app key, machine uuid and name (never the credential)
+kanvas-agent capabilities   # what the machine would report to Kanvas, as JSON
+kanvas-agent version
+```
+
+To keep it running, install it as a per-user service that starts at login and restarts if it exits:
+
+```bash
+kanvas-agent install [--config PATH]   # enrolls first when there is no config (see above)
+kanvas-agent service-status            # service file, and launchd state/pid or systemd is-active
+kanvas-agent uninstall                 # stops the service and removes its file
+```
+
+- **macOS:** a LaunchAgent at `~/Library/LaunchAgents/dev.kanvas.agent.plist`, logging to
+  `~/Library/Logs/kanvas-agent.log`. Per-user on purpose: Xcode and the Simulator live in the user's
+  GUI session, which a system daemon cannot reach.
+- **Linux:** a systemd user unit at `~/.config/systemd/user/kanvas-agent.service` (logs:
+  `journalctl --user -u kanvas-agent`). Run `loginctl enable-linger $USER` once to keep it running
+  after you log out.
+- **Windows:** not supported yet.
+
+The service runs this binary by its absolute path, so install from where the binary will stay.
+
+## What the machine reports to Kanvas
+
+When it connects, and whenever something changes, the agent tells Kanvas what the machine has, so
+Kanvas can pick the right machine for a task:
+
+- **Machine:** OS, CPU, memory, free disk, GPU, busy or free
+- **Xcode:** versions installed and which one is active
+- **Simulators:** iOS / watchOS / visionOS runtimes and devices, booted or not
+- **Android:** SDK and emulators
+- **Browsers:** Chrome, Chromium, Safari, Firefox, Edge and versions
+- **Terminal:** shells available
+- **Dev tools:** git, Docker, Node, PHP, Go, Python, Java
+- **Note taker:** installed, and whether its user allowed the agent to read it
+- **Workers:** which ones are installed and running
+
+Only names and versions are reported, never file contents, keys, browsing history or meeting notes.
 
 ## Talking to Kanvas
 
 | Direction | How |
 |---|---|
 | Kanvas → machine | A small "you have work" signal, then the machine fetches the command over HTTPS |
-| Machine → Kanvas | Command results and a live stream of events (what the agent is doing, questions, permission requests) over HTTPS |
-| Keep-alive | `hello` on connect (version, OS, installed workers), a heartbeat every 30 s |
-| After a disconnect | Running work keeps going; the machine catches up on missed commands and resends events when it reconnects |
+| Machine → Kanvas | Each command's result over HTTPS |
+| Keep-alive | `hello` on connect (version, OS, capabilities, installed runtimes), a heartbeat every 30 s |
+| Streaming output | `shell.exec` with `"stream": true` posts its output in chunks as it runs; Kanvas answering 404 kills the command |
+| After a disconnect | Pending commands wait in Kanvas until the machine fetches them again; Kanvas fails a command nobody picked up in time |
 
-Commands (first set): `ensure_runtime`, `stop_runtime`, `http` (passed to the local coding agent),
-`subscribe_events`, `prepare_worktree`, `push`, `exec`, `housekeep`, `update`.
+Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`. Kanvas drives
+its coding sessions (worktree, opencode under launchd, push) with these. A live event stream from the
+local coding agent, instead of Kanvas polling it, is next.
+
+## Run it locally
+
+Against a local Kanvas (`php artisan serve`, Docker, or any reachable API):
+
+```bash
+make build                                   # bin/kanvas-agent (this machine) + bin/kanvas-agent-{darwin-arm64,linux-amd64,linux-arm64}
+go run ./cmd/kanvas-agent login --kanvas http://localhost:8000 --app <app key> \
+    --config /tmp/kanvas-agent.json
+go run ./cmd/kanvas-agent run --config /tmp/kanvas-agent.json
+```
+
+When Kanvas has no Pusher configured, `hello` returns `"pusher": null` and the agent polls
+`GET /v1/runner/commands` every 2 seconds instead of waiting for the doorbell, so a local setup needs
+nothing but the API. The agent also checks for commands on every heartbeat, in case a doorbell is missed.
+
+What the agent logs per command is only its id, type, duration and whether it succeeded. Payloads and
+output are never logged: scripts sent by Kanvas carry git tokens and passwords.
 
 ## Where it runs
 
@@ -91,10 +197,10 @@ Commands (first set): `ensure_runtime`, `stop_runtime`, `http` (passed to the lo
 
 ## Roadmap
 
-1. **v0, Linux + opencode.** Enroll, connect, heartbeat, run opencode sessions for Kanvas tasks, push a
-   branch. No SSH after install.
-2. **Live control.** Live events instead of polling, run commands, restart and clean up from Kanvas.
-3. **macOS.** Mac mini support, one macOS user per company.
+1. **Beta (this release), macOS + opencode.** One-command install, enroll, heartbeat; Kanvas runs opencode
+   sessions on the machine and pushes the branch. No SSH.
+2. **Live events.** The agent relays the coding agent's events instead of Kanvas polling them.
+3. **Linux runtimes.** Install what a Linux machine needs for coding sessions; one macOS user per company.
 4. **Pull request loop.** CI and review feedback flow back into the session; Sentry issues can start a
    fix; cost per task.
 5. **More workers.** Claude Code and Codex, a second model that reviews the diff, desktop work.
@@ -106,9 +212,12 @@ Go 1.25+, standard library first. One static binary per platform (`darwin-arm64`
 `linux-arm64`, later `windows-amd64`).
 
 ```bash
-go build ./cmd/kanvas-agent
-go test ./...
+make build   # bin/kanvas-agent (this machine), bin/kanvas-agent-darwin-arm64, -linux-amd64, -linux-arm64
+make test    # go vet + go test
 ```
+
+Dependencies beyond the standard library: `github.com/coder/websocket` (Pusher doorbell) and
+`golang.org/x/term` (hidden password prompt).
 
 ## License
 
