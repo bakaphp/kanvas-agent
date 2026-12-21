@@ -34,6 +34,8 @@ func TestPlist(t *testing.T) {
 		"<string>/opt/kanvas/kanvas-agent</string>\n\t\t<string>run</string>\n\t\t<string>--config</string>\n\t\t<string>/Users/a&amp;b/.kanvas-agent/config.json</string>",
 		"<key>RunAtLoad</key>\n\t<true/>",
 		"<key>KeepAlive</key>\n\t<true/>",
+		// The desktop worker's screen capture (ScreenCaptureKit) refuses a background-spawned process.
+		"<key>ProcessType</key>\n\t<string>Interactive</string>",
 		"<key>StandardOutPath</key>\n\t<string>/Users/a&amp;b/Library/Logs/kanvas-agent.log</string>",
 		"<key>StandardErrorPath</key>\n\t<string>/Users/a&amp;b/Library/Logs/kanvas-agent.log</string>",
 		"<key>PATH</key>\n\t\t<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>",
