@@ -5,9 +5,9 @@ A small program you install on a machine (a Linux VM, a Mac mini, later Windows)
 back as they happen, and manage it remotely. Kanvas's agents use it to write code, run builds, use a
 browser or a desktop app on a real machine, with no person at the keyboard.
 
-> **Status:** beta (`0.1.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
-> command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`) and the
-> service installer work; the opencode worker is next.
+> **Status:** beta (`0.2.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
+> command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`), local event
+> subscriptions (`events.subscribe`, `events.unsubscribe`) and the service installer work.
 
 ## How it works
 
@@ -163,11 +163,35 @@ Only names and versions are reported, never file contents, keys, browsing histor
 | Machine → Kanvas | Each command's result over HTTPS |
 | Keep-alive | `hello` on connect (version, OS, capabilities, installed runtimes), a heartbeat every 30 s |
 | Streaming output | `shell.exec` with `"stream": true` posts its output in chunks as it runs; Kanvas answering 404 kills the command |
+| Pushed events | `events.subscribe` reads a local Server-Sent Events stream and posts its events as they happen |
 | After a disconnect | Pending commands wait in Kanvas until the machine fetches them again; Kanvas fails a command nobody picked up in time |
 
-Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`. Kanvas drives
-its coding sessions (worktree, opencode under launchd, push) with these. A live event stream from the
-local coding agent, instead of Kanvas polling it, is next.
+Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`,
+`events.subscribe`, `events.unsubscribe`. Kanvas drives its coding sessions (worktree, opencode under
+launchd, push) with these.
+
+### Event subscriptions
+
+`events.subscribe` makes the agent follow a Server-Sent Events stream on the machine itself (opencode's
+`GET /api/event`) and push its events to Kanvas, so Kanvas does not hold a worker reading it:
+
+```json
+{"subscription_id": "01J…", "url": "http://127.0.0.1:20000/api/event",
+ "username": "opencode", "password": "…", "max_seconds": 10800}
+```
+
+- Only `http`/`https` on `127.0.0.1`, `::1` or `localhost`; anything else is refused. Redirects are not
+  followed.
+- The first connect is made before answering: a failure is the command's error, success is
+  `{"subscribed": true}` and the stream continues in the background. The same id again is
+  `{"subscribed": true, "already": true}`. At most 32 at once.
+- Complete events only (comment-only ones dropped), batched every 300 ms or at 64 KiB, posted to
+  `POST /v1/runner/subscriptions/{id}/events` as `{"chunk_base64": "…"}`. A 404 or 410 ends the
+  subscription; a 5xx or network error is retried 3 times (1 s, 2 s, 4 s), then that batch is dropped.
+- A dropped stream reconnects (1 s, 2 s, 5 s, then every 10 s); events in the gap are lost.
+- It ends at `max_seconds` (default 10800, max 21600), on `events.unsubscribe`
+  (`{"subscription_id": "…"}` → `{"stopped": true|false}`), or when the service stops.
+- The password and event contents are never logged.
 
 ## Run it locally
 

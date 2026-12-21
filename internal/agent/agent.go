@@ -20,7 +20,7 @@ import (
 	"github.com/bakaphp/kanvas-agent/internal/pusher"
 )
 
-const Version = "0.1.0-beta"
+const Version = "0.2.0-beta"
 
 const (
 	maxConcurrent  = 8
@@ -54,6 +54,7 @@ type Agent struct {
 	seen        *idRing
 	inflight    sync.WaitGroup
 	cancel      context.CancelCauseFunc
+	events      *commands.Subscriptions
 }
 
 func MachineInfo() kanvas.MachineInfo {
@@ -201,6 +202,7 @@ func (a *Agent) Run(parent context.Context) error {
 	a.drainSignal = make(chan struct{}, 1)
 	a.sem = make(chan struct{}, maxConcurrent)
 	a.seen = newIDRing(rememberedIDs)
+	a.events = &commands.Subscriptions{Sink: a.eventSink, Logf: a.Logger.Printf}
 
 	ctx, cancel := context.WithCancelCause(parent)
 	a.cancel = cancel
@@ -230,6 +232,7 @@ func (a *Agent) Run(parent context.Context) error {
 	<-ctx.Done()
 	loops.Wait()
 	a.inflight.Wait()
+	a.events.Wait()
 	return a.finish(ctx, nil)
 }
 
@@ -405,6 +408,10 @@ func (a *Agent) execute(ctx context.Context, cmd kanvas.Command) (res kanvas.Res
 		data, err = commands.FSRead(cmd.Payload)
 	case "fs.write":
 		data, err = commands.FSWrite(cmd.Payload)
+	case "events.subscribe":
+		data, err = a.events.Subscribe(ctx, cmd.Payload)
+	case "events.unsubscribe":
+		data, err = a.events.Unsubscribe(cmd.Payload)
 	case "agent.ping":
 		data = map[string]any{"pong": true, "agent_version": Version}
 	case "agent.capabilities":
@@ -427,6 +434,16 @@ func (a *Agent) chunkSink(id string) commands.ChunkSink {
 		a.fatal(err)
 		return err
 	}
+}
+
+// eventSink treats a revoked machine like a 404: the subscription stops, and
+// fatal stops the agent.
+func (a *Agent) eventSink(ctx context.Context, id string, chunk []byte) error {
+	err := a.Client.PostEvents(ctx, id, chunk)
+	if errors.Is(err, kanvas.ErrGone) || a.fatal(err) {
+		return commands.ErrStreamGone
+	}
+	return err
 }
 
 func failure(err error) kanvas.Result {

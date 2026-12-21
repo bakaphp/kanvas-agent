@@ -41,6 +41,10 @@ type fakeKanvas struct {
 	chunks map[string][][]byte
 	// chunkStatus, when set, is returned for every chunk post.
 	chunkStatus int
+	// events holds each subscription's posted batches; eventStatus, when
+	// set, is returned for every event post.
+	events      map[string][]string
+	eventStatus int
 }
 
 func newFake(t *testing.T, batches ...[]kanvas.Command) *fakeKanvas {
@@ -50,6 +54,7 @@ func newFake(t *testing.T, batches ...[]kanvas.Command) *fakeKanvas {
 		results:  make(chan postedResult, 100),
 		runCount: map[string]int{},
 		chunks:   map[string][][]byte{},
+		events:   map[string][]string{},
 	}
 }
 
@@ -90,6 +95,21 @@ func (f *fakeKanvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"commands": batch})
+	case strings.HasPrefix(r.URL.Path, "/v1/runner/subscriptions/") && strings.HasSuffix(r.URL.Path, "/events"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/runner/subscriptions/"), "/events")
+		var body struct {
+			ChunkBase64 string `json:"chunk_base64"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		chunk, _ := base64.StdEncoding.DecodeString(body.ChunkBase64)
+		f.mu.Lock()
+		status := f.eventStatus
+		if status == 0 {
+			f.events[id] = append(f.events[id], string(chunk))
+			status = http.StatusNoContent
+		}
+		f.mu.Unlock()
+		w.WriteHeader(status)
 	case strings.HasPrefix(r.URL.Path, "/v1/runner/results/") && strings.HasSuffix(r.URL.Path, "/chunks"):
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/runner/results/"), "/chunks")
 		var body struct {
