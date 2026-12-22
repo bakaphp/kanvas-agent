@@ -1,6 +1,6 @@
 PLATFORMS := darwin/arm64 linux/amd64 linux/arm64
 
-.PHONY: build test
+.PHONY: build test release
 
 build:
 	@mkdir -p bin
@@ -15,3 +15,7 @@ build:
 test:
 	go vet ./...
 	go test ./...
+
+# Signed and notarized macOS binaries, Linux binaries and SHA256SUMS in dist/ (scripts/release.sh).
+release:
+	@scripts/release.sh

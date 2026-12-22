@@ -54,6 +54,19 @@ Swapping a worker means a new adapter in this repo. Kanvas and the enrolled mach
 
 ## Install (one command)
 
+On a Mac or Linux machine, without building anything:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bakaphp/kanvas-agent/main/scripts/install.sh | sh -s -- --app <app key>
+```
+
+It downloads the newest release for the machine, checks it against the release's `SHA256SUMS`, keeps it in
+`~/.kanvas/bin`, and runs `kanvas-agent install` with the arguments given (below). macOS builds are signed with
+a Developer ID and notarized, so the Screen Recording and Accessibility permissions survive updates.
+`KANVAS_AGENT_VERSION=v0.3.1-beta` pins a release.
+
+From a binary you already have:
+
 ```bash
 kanvas-agent install --app <app key>                                   # asks Email: and Password:
 kanvas-agent install --app <app key> --admin --location <branch uuid>  # asks Kanvas admin key:
@@ -285,3 +298,16 @@ Dependencies beyond the standard library: `github.com/coder/websocket` (Pusher d
 ## License
 
 To be decided.
+
+## Releasing
+
+On the Mac that holds the Developer ID certificate and the `kanvas-notary` notarization profile:
+
+```bash
+make release        # dist/: signed + notarized macOS binaries, Linux binaries, SHA256SUMS
+gh release create v<version> dist/* --repo bakaphp/kanvas-agent --prerelease --title v<version>
+```
+
+`NOTARIZE=0 make release` signs without notarizing. The version is the `Version` constant in
+`internal/agent/agent.go`.
+
