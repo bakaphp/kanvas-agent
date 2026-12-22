@@ -295,3 +295,36 @@ func TestRejectsBadTargets(t *testing.T) {
 		t.Error("name with a path accepted")
 	}
 }
+
+// NOCA's release tarball lists its entries as "./computer_controller" with
+// no top directory; strip_components 0 must keep them and their exec bit.
+func TestTarGzDotSlashEntriesKeepExecBit(t *testing.T) {
+	archive := tarGz(t, []tarEntry{
+		{name: "./", typ: tar.TypeDir, mode: 0o755},
+		{name: "./computer_controller", typ: tar.TypeReg, body: "MACHO", mode: 0o755},
+		{name: "./LICENSE", typ: tar.TypeReg, body: "license", mode: 0o644},
+	})
+	srv, _, in := serve(t, map[string][]byte{"/noca.tar.gz": archive})
+	root := t.TempDir()
+	a := Artifact{
+		Name: "noca", Version: "0.0.1", URL: srv.URL + "/noca.tar.gz", SHA256: sum(archive),
+		Format: "tar.gz", Target: "runtime/noca-v0.0.1",
+	}
+	if _, err := in.Ensure(context.Background(), root, []Artifact{a}, nil); err != nil {
+		t.Fatal(err)
+	}
+	dir, ok := Path(root, "noca")
+	if !ok || dir != filepath.Join(root, "runtime", "noca-v0.0.1") {
+		t.Fatalf("Path = %q, %v", dir, ok)
+	}
+	fi, err := os.Stat(filepath.Join(dir, "computer_controller"))
+	if err != nil || fi.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("computer_controller: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "LICENSE")); err != nil || fi.Mode().Perm()&0o111 != 0 {
+		t.Errorf("LICENSE: %v %v", fi, err)
+	}
+	if _, ok := Path(root, "node"); ok {
+		t.Error("Path found an artifact that was never installed")
+	}
+}

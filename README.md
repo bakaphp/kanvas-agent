@@ -167,7 +167,7 @@ Only names and versions are reported, never file contents, keys, browsing histor
 | After a disconnect | Pending commands wait in Kanvas until the machine fetches them again; Kanvas fails a command nobody picked up in time |
 
 Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`,
-`events.subscribe`, `events.unsubscribe`. Kanvas drives its coding sessions (worktree, opencode under
+`events.subscribe`, `events.unsubscribe`, `desktop.request`. Kanvas drives its coding sessions (worktree, opencode under
 launchd, push) with these.
 
 ### Event subscriptions
@@ -192,6 +192,35 @@ launchd, push) with these.
 - It ends at `max_seconds` (default 10800, max 21600), on `events.unsubscribe`
   (`{"subscription_id": "…"}` → `{"stopped": true|false}`), or when the service stops.
 - The password and event contents are never logged.
+
+## Desktop worker (NOCA)
+
+On macOS the agent runs NVIDIA NOCA's computer controller, a local HTTPS service that takes screenshots
+and clicks and types, and relays Kanvas's requests to it. Kanvas decides what to do; the agent only keeps
+the controller running and passes requests through.
+
+- Kanvas lists it in hello's `provision` list as `noca`; once installed, the agent starts
+  `computer_controller` as its own child process, bound to **127.0.0.1 only**, with a self-signed TLS cert
+  and a random bearer token kept in `{workspace}/noca/` (0700, files 0600, a new token on every start). Its
+  output goes to `{workspace}/noca/controller.log` (started fresh each time, capped at 20 MB). If it exits
+  it is restarted after 2 s, 5 s, 15 s, then every 30 s; it is stopped with the agent.
+- `desktop.request` relays one call:
+  `{"method": "GET|POST", "path": "/screenshot/", "query": {"display_id": "1"}, "body": {…}|null, "timeout_seconds": 45}`
+  → `{"status": 200, "json": {…}|null, "body_base64": "…"|null, "content_type": "…"}`. Only paths under
+  `/health/`, `/screenshot/`, `/accessibility/`, `/mouse/`, `/keyboard/`, `/actions`, `/artifacts/`; a
+  NOCA error is still a result with its status, and the command fails only when the controller is not
+  running or cannot be reached. Bodies and the token are never logged.
+- Capabilities report a `desktop` worker and `"desktop": {"installed", "running", "ready", "components"}`
+  from NOCA's `/health/ready`, which is how Kanvas tells you what is missing.
+
+Grant **kanvas-agent** (not NOCA) two permissions once, in System Settings → Privacy & Security:
+
+- **Screen Recording** (NOCA's `visual_adapter`): screenshots
+- **Accessibility** (NOCA's `input_backend`): clicks and typing
+
+macOS attributes them to the agent because the controller runs as its child. The agent picks the change
+up on its next heartbeat and tells Kanvas. Screen Recording often only applies to processes started after
+it was granted; if `visual_adapter` stays `unavailable`, restart the kanvas-agent service.
 
 ## Run it locally
 

@@ -68,6 +68,8 @@ func Plist(s Spec) string {
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>StandardOutPath</key>
 	<string>` + logPath + `</string>
 	<key>StandardErrorPath</key>
