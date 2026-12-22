@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Format, vet, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Not gofmt-formatted:"; echo "$unformatted"; exit 1
+          fi
+
+      # The agent runs on macOS, Linux and Windows, and each has its own files (proc_unix.go,
+      # proc_windows.go, the launchd and systemd services), so each is vetted, not only the runner's OS.
+      - name: go vet (darwin, linux, windows)
+        run: |
+          for os in darwin linux windows; do
+            echo "vet $os"; GOOS=$os go vet ./...
+          done
+
+      - name: go test -race
+        run: go test -race ./...
+
+      - name: make build
+        run: make build
+
+  test-macos:
+    name: Test on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: go test -race
+        run: go test -race ./...
