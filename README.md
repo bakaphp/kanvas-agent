@@ -54,6 +54,19 @@ Swapping a worker means a new adapter in this repo. Kanvas and the enrolled mach
 
 ## Install (one command)
 
+On a Mac or Linux machine, without building anything:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bakaphp/kanvas-agent/main/scripts/install.sh | sh -s -- --app <app key>
+```
+
+It downloads the newest release for the machine, checks it against the release's `SHA256SUMS`, keeps it in
+`~/.kanvas/bin`, and runs `kanvas-agent install` with the arguments given (below). macOS builds are signed with
+a Developer ID and notarized, so the Screen Recording and Accessibility permissions survive updates.
+`KANVAS_AGENT_VERSION=v0.3.1-beta` pins a release.
+
+From a binary you already have:
+
 ```bash
 kanvas-agent install --app <app key>                                   # asks Email: and Password:
 kanvas-agent install --app <app key> --admin --location <branch uuid>  # asks Kanvas admin key:
@@ -285,3 +298,44 @@ Dependencies beyond the standard library: `github.com/coder/websocket` (Pusher d
 ## License
 
 To be decided.
+
+## Releasing
+
+### Every release
+
+Bump `Version` in `internal/agent/agent.go`, merge to `main`, then on the release Mac:
+
+```bash
+make publish        # make release + a GitHub prerelease v<version> with everything in dist/
+```
+
+`make release` alone builds `dist/` (signed and notarized macOS binaries, Linux binaries, `SHA256SUMS`) without
+publishing; `NOTARIZE=0 make release` signs without notarizing.
+
+### One-time setup on the release Mac
+
+Never commit any of these files: this repository is public.
+
+1. **Developer ID certificate.** Only the Account Holder of the Apple team (Prompt Mine AI LLC, `QT5P9B392U`) can
+   create one. Make the signing request on the release Mac, so its private key never leaves it:
+   ```bash
+   mkdir -p ~/.kanvas-signing && chmod 700 ~/.kanvas-signing && cd ~/.kanvas-signing
+   openssl genrsa -out developer-id.key 2048 && chmod 600 developer-id.key
+   openssl req -new -key developer-id.key -out DeveloperID.certSigningRequest -subj "/CN=Kanvas Agent Developer ID/C=US"
+   ```
+   The Account Holder uploads `DeveloperID.certSigningRequest` at developer.apple.com → Certificates → **+** →
+   **Developer ID Application** (G2 Sub-CA) and sends back the `.cer`.
+2. **Install it** with its private key in the login keychain, plus Apple's G2 intermediate
+   (https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer) when the Mac has only the older one. Use
+   Keychain Access, or `security import` on a `.p12` made from the key and the certificate. Check:
+   ```bash
+   security find-identity -v -p codesigning   # must list "Developer ID Application: Prompt Mine AI LLC (QT5P9B392U)"
+   ```
+3. **Notarization credentials.** An Admin can create them: App Store Connect → Users and Access → Integrations →
+   **Team Keys** → **+**, access **Developer**. Download the `.p8` (Apple shows it once), note its Key ID and the
+   Issuer ID, and store them in the keychain:
+   ```bash
+   xcrun notarytool store-credentials kanvas-notary --key AuthKey_XXXX.p8 --key-id <KEY_ID> --issuer <ISSUER_ID>
+   ```
+   Then keep the `.p8` somewhere safe, outside this repository.
+
