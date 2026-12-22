@@ -40,7 +40,7 @@ type Worker struct {
 // with many runtimes) bounds the total.
 func Collect(ctx context.Context) map[string]any {
 	out := map[string]any{
-		"workers": []Worker{{Name: "shell", Available: true}, {Name: "fs", Available: true}},
+		"workers": []Worker{{Name: "shell", Available: true}, {Name: "fs", Available: true}, {Name: "events", Available: true}},
 	}
 	var mu sync.Mutex
 	set := func(key string, v any) {

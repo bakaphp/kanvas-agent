@@ -1,6 +1,6 @@
 PLATFORMS := darwin/arm64 linux/amd64 linux/arm64
 
-.PHONY: build test
+.PHONY: build test release publish
 
 build:
 	@mkdir -p bin
@@ -15,3 +15,12 @@ build:
 test:
 	go vet ./...
 	go test ./...
+
+# Signed and notarized macOS binaries, Linux binaries and SHA256SUMS in dist/ (scripts/release.sh).
+release:
+	@scripts/release.sh
+
+# make release, then a GitHub prerelease v<version> with everything in dist/ (needs gh signed in).
+publish: release
+	@v=$$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/agent/agent.go); \
+	gh release create "v$$v" dist/* --repo bakaphp/kanvas-agent --prerelease --title "v$$v" --notes "kanvas-agent $$v"

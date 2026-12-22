@@ -25,7 +25,7 @@ const DefaultURL = "https://graphapi.kanvas.dev"
 var ErrUnauthorized = errors.New("machine token rejected; enroll this machine again")
 
 // ErrGone is a 404 on a result or chunk post: Kanvas stopped waiting for that
-// command.
+// command. On an event post (404 or 410) it means the subscription is over.
 var ErrGone = errors.New("kanvas is no longer waiting for this result")
 
 // ErrNotOnline is a 409 on readiness: the machine's service has not
@@ -236,6 +236,18 @@ func (c *Client) PostResult(ctx context.Context, id string, res Result) error {
 func (c *Client) PostChunk(ctx context.Context, id string, chunk []byte) error {
 	body := map[string]string{"chunk_base64": base64.StdEncoding.EncodeToString(chunk)}
 	return goneOn404(c.machine(ctx, http.MethodPost, "/v1/runner/results/"+url.PathEscape(id)+"/chunks", body, nil))
+}
+
+// PostEvents sends a batch of complete SSE events from a local subscription.
+// A 404 or 410 means Kanvas no longer wants that subscription.
+func (c *Client) PostEvents(ctx context.Context, subscriptionID string, chunk []byte) error {
+	body := map[string]string{"chunk_base64": base64.StdEncoding.EncodeToString(chunk)}
+	err := c.machine(ctx, http.MethodPost, "/v1/runner/subscriptions/"+url.PathEscape(subscriptionID)+"/events", body, nil)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusGone {
+		return ErrGone
+	}
+	return goneOn404(err)
 }
 
 func goneOn404(err error) error {

@@ -23,7 +23,9 @@ import (
 	"github.com/bakaphp/kanvas-agent/internal/agent"
 	"github.com/bakaphp/kanvas-agent/internal/capabilities"
 	"github.com/bakaphp/kanvas-agent/internal/config"
+	"github.com/bakaphp/kanvas-agent/internal/desktop"
 	"github.com/bakaphp/kanvas-agent/internal/kanvas"
+	"github.com/bakaphp/kanvas-agent/internal/provision"
 	"github.com/bakaphp/kanvas-agent/internal/service"
 )
 
@@ -43,6 +45,8 @@ Usage:
   kanvas-agent uninstall
   kanvas-agent service-status
   kanvas-agent capabilities
+  kanvas-agent desktop setup [--timeout 5m] [--config PATH]
+                       macOS: grant the desktop worker its permissions and prove a screenshot works
   kanvas-agent version
 `
 
@@ -74,6 +78,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = serviceManager(stdout).Uninstall()
 	case "service-status":
 		err = serviceManager(stdout).Status()
+	case "desktop":
+		err = desktopCmd(ctx, args[1:], stdout, stderr)
 	case "capabilities":
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -426,4 +432,47 @@ func (p *prompter) secret(prompt string) (string, error) {
 		return "", fmt.Errorf("%s cannot be empty", strings.TrimSuffix(strings.TrimSpace(prompt), ":"))
 	}
 	return s, nil
+}
+
+// newDesktopSetup is replaced in tests: the real one opens System Settings
+// and talks to the controller the service runs.
+var newDesktopSetup = func(stdout io.Writer, root string, timeout time.Duration) *desktop.Setup {
+	agentPath, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(agentPath); err == nil {
+		agentPath = resolved
+	}
+	controller := ""
+	if dir, ok := provision.Path(root, desktop.RuntimeName); ok {
+		controller = filepath.Join(dir, desktop.Executable)
+	}
+	nocaDir := filepath.Join(root, "noca")
+	return &desktop.Setup{
+		Out:            stdout,
+		GOOS:           runtime.GOOS,
+		AgentPath:      agentPath,
+		ControllerPath: controller,
+		Connect: func() (desktop.Controller, error) {
+			return desktop.Connect(nocaDir)
+		},
+		Timeout: timeout,
+	}
+}
+
+func desktopCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "setup" {
+		fmt.Fprint(stderr, "usage: kanvas-agent desktop setup [--timeout 5m] [--config PATH]\n")
+		return flag.ErrHelp
+	}
+	fs := flag.NewFlagSet("desktop setup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", config.DefaultPath(), "config file")
+	timeout := fs.Duration("timeout", 5*time.Minute, "how long to wait for the permissions")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	root := config.DefaultWorkspace()
+	if cfg, err := config.Load(*configPath); err == nil {
+		root = cfg.WorkspaceRoot
+	}
+	return newDesktopSetup(stdout, root, *timeout).Execute(ctx)
 }

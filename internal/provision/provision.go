@@ -118,6 +118,20 @@ func Installed(root string) map[string]string {
 	return out
 }
 
+// Path is where an installed and verified artifact lives, so a worker can
+// find its executable without knowing the target Kanvas chose.
+func Path(root, name string) (string, bool) {
+	e, ok := readState(root)[name]
+	if !ok {
+		return "", false
+	}
+	a := Artifact{Name: name, Version: e.Version, Target: e.Target}
+	if validate(a) != nil || !markerMatches(root, a, e.SHA256) {
+		return "", false
+	}
+	return filepath.Join(root, filepath.FromSlash(e.Target)), true
+}
+
 func (in *Installer) client() *http.Client {
 	c := http.Client{}
 	if in.HTTP != nil {

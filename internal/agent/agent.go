@@ -8,19 +8,22 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/bakaphp/kanvas-agent/internal/capabilities"
 	"github.com/bakaphp/kanvas-agent/internal/commands"
+	"github.com/bakaphp/kanvas-agent/internal/desktop"
 	"github.com/bakaphp/kanvas-agent/internal/kanvas"
 	"github.com/bakaphp/kanvas-agent/internal/provision"
 	"github.com/bakaphp/kanvas-agent/internal/pusher"
 )
 
-const Version = "0.1.0-beta"
+const Version = "0.3.1-beta"
 
 const (
 	maxConcurrent  = 8
@@ -44,6 +47,9 @@ type Agent struct {
 	WorkspaceRoot string
 	// Provision defaults to provision.Ensure.
 	Provision func(ctx context.Context, root string, artifacts []provision.Artifact, progress func(string)) (map[string]string, error)
+	// Desktop supervises NOCA's computer controller; Run makes one on macOS
+	// when it is nil.
+	Desktop *desktop.Supervisor
 
 	mu           sync.Mutex
 	installed    map[string]string
@@ -54,6 +60,7 @@ type Agent struct {
 	seen        *idRing
 	inflight    sync.WaitGroup
 	cancel      context.CancelCauseFunc
+	events      *commands.Subscriptions
 }
 
 func MachineInfo() kanvas.MachineInfo {
@@ -100,7 +107,35 @@ func (a *Agent) report(ctx context.Context) map[string]any {
 	}
 	a.mu.Unlock()
 	caps["installed"] = installed
+	if a.Desktop != nil {
+		a.Desktop.Refresh(ctx)
+		st := a.Desktop.Status()
+		caps["desktop"] = st
+		worker := capabilities.Worker{Name: "desktop", Available: st.Running}
+		if ws, ok := caps["workers"].([]capabilities.Worker); ok {
+			caps["workers"] = append(slices.Clone(ws), worker)
+		} else if _, ok := caps["workers"]; !ok {
+			caps["workers"] = []capabilities.Worker{worker}
+		}
+	}
 	return caps
+}
+
+// startDesktop supervises the controller once NOCA is installed; calling it
+// again after provisioning picks up a newer version.
+func (a *Agent) startDesktop(ctx context.Context, wg *sync.WaitGroup) {
+	if a.Desktop == nil || a.WorkspaceRoot == "" {
+		return
+	}
+	dir, ok := provision.Path(a.WorkspaceRoot, desktop.RuntimeName)
+	if !ok {
+		return
+	}
+	bin := filepath.Join(dir, desktop.Executable)
+	if _, err := os.Stat(bin); err != nil {
+		return
+	}
+	a.Desktop.Start(ctx, wg, bin)
 }
 
 // Setup is install's synchronous path: one hello, then provisioning with
@@ -173,6 +208,7 @@ func (a *Agent) provisionInBackground(ctx context.Context, wg *sync.WaitGroup, a
 		if err != nil && ctx.Err() == nil {
 			a.Logger.Printf("provision failed: %v", err)
 		}
+		a.startDesktop(ctx, wg)
 		if !a.setInstalled(installed) || ctx.Err() != nil {
 			return
 		}
@@ -201,6 +237,10 @@ func (a *Agent) Run(parent context.Context) error {
 	a.drainSignal = make(chan struct{}, 1)
 	a.sem = make(chan struct{}, maxConcurrent)
 	a.seen = newIDRing(rememberedIDs)
+	a.events = &commands.Subscriptions{Sink: a.eventSink, Logf: a.Logger.Printf}
+	if a.Desktop == nil && runtime.GOOS == "darwin" && a.WorkspaceRoot != "" {
+		a.Desktop = desktop.New(filepath.Join(a.WorkspaceRoot, "noca"), a.Logger.Printf)
+	}
 
 	ctx, cancel := context.WithCancelCause(parent)
 	a.cancel = cancel
@@ -217,6 +257,7 @@ func (a *Agent) Run(parent context.Context) error {
 	}
 
 	var loops sync.WaitGroup
+	a.startDesktop(ctx, &loops)
 	loops.Go(func() { a.drainLoop(ctx) })
 	loops.Go(func() { a.heartbeatLoop(ctx, interval) })
 	if hello.Pusher != nil {
@@ -230,6 +271,7 @@ func (a *Agent) Run(parent context.Context) error {
 	<-ctx.Done()
 	loops.Wait()
 	a.inflight.Wait()
+	a.events.Wait()
 	return a.finish(ctx, nil)
 }
 
@@ -308,6 +350,13 @@ func (a *Agent) heartbeatLoop(ctx context.Context, every time.Duration) {
 			}
 			// A missed doorbell must not leave a command waiting forever.
 			a.trigger()
+			// A permission granted in System Settings shows up here; Kanvas
+			// learns it from a fresh hello.
+			if a.Desktop != nil && a.Desktop.Refresh(ctx) {
+				if _, err := a.Client.Hello(ctx, a.helloRequest(ctx)); err != nil && !a.fatal(err) && ctx.Err() == nil {
+					a.Logger.Printf("reporting desktop status failed: %v", err)
+				}
+			}
 		}
 	}
 }
@@ -405,6 +454,12 @@ func (a *Agent) execute(ctx context.Context, cmd kanvas.Command) (res kanvas.Res
 		data, err = commands.FSRead(cmd.Payload)
 	case "fs.write":
 		data, err = commands.FSWrite(cmd.Payload)
+	case "events.subscribe":
+		data, err = a.events.Subscribe(ctx, cmd.Payload)
+	case "events.unsubscribe":
+		data, err = a.events.Unsubscribe(cmd.Payload)
+	case "desktop.request":
+		data, err = a.desktopRequest(ctx, cmd.Payload)
 	case "agent.ping":
 		data = map[string]any{"pong": true, "agent_version": Version}
 	case "agent.capabilities":
@@ -418,6 +473,17 @@ func (a *Agent) execute(ctx context.Context, cmd kanvas.Command) (res kanvas.Res
 	return kanvas.Result{OK: true, Data: data}
 }
 
+func (a *Agent) desktopRequest(ctx context.Context, payload []byte) (any, error) {
+	if a.Desktop == nil {
+		reason := "only macOS is supported"
+		if runtime.GOOS == "darwin" {
+			reason = "the agent has no workspace"
+		}
+		return nil, fmt.Errorf("%w: %s", desktop.ErrNotRunning, reason)
+	}
+	return a.Desktop.Do(ctx, payload)
+}
+
 func (a *Agent) chunkSink(id string) commands.ChunkSink {
 	return func(ctx context.Context, chunk []byte) error {
 		err := a.Client.PostChunk(ctx, id, chunk)
@@ -427,6 +493,16 @@ func (a *Agent) chunkSink(id string) commands.ChunkSink {
 		a.fatal(err)
 		return err
 	}
+}
+
+// eventSink treats a revoked machine like a 404: the subscription stops, and
+// fatal stops the agent.
+func (a *Agent) eventSink(ctx context.Context, id string, chunk []byte) error {
+	err := a.Client.PostEvents(ctx, id, chunk)
+	if errors.Is(err, kanvas.ErrGone) || a.fatal(err) {
+		return commands.ErrStreamGone
+	}
+	return err
 }
 
 func failure(err error) kanvas.Result {

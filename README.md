@@ -5,9 +5,9 @@ A small program you install on a machine (a Linux VM, a Mac mini, later Windows)
 back as they happen, and manage it remotely. Kanvas's agents use it to write code, run builds, use a
 browser or a desktop app on a real machine, with no person at the keyboard.
 
-> **Status:** beta (`0.1.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
-> command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`) and the
-> service installer work; the opencode worker is next.
+> **Status:** beta (`0.2.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
+> command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`), local event
+> subscriptions (`events.subscribe`, `events.unsubscribe`) and the service installer work.
 
 ## How it works
 
@@ -53,6 +53,19 @@ work is a **worker** behind it, and is expected to be replaced as better tools c
 Swapping a worker means a new adapter in this repo. Kanvas and the enrolled machines don't change.
 
 ## Install (one command)
+
+On a Mac or Linux machine, without building anything:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bakaphp/kanvas-agent/main/scripts/install.sh | sh -s -- --app <app key>
+```
+
+It downloads the newest release for the machine, checks it against the release's `SHA256SUMS`, keeps it in
+`~/.kanvas/bin`, and runs `kanvas-agent install` with the arguments given (below). macOS builds are signed with
+a Developer ID and notarized, so the Screen Recording and Accessibility permissions survive updates.
+`KANVAS_AGENT_VERSION=v0.3.1-beta` pins a release.
+
+From a binary you already have:
 
 ```bash
 kanvas-agent install --app <app key>                                   # asks Email: and Password:
@@ -117,6 +130,7 @@ Then start it:
 kanvas-agent run            # stays in the foreground, logs to stderr, Ctrl-C to stop
 kanvas-agent status         # Kanvas URL, app key, machine uuid and name (never the credential)
 kanvas-agent capabilities   # what the machine would report to Kanvas, as JSON
+kanvas-agent desktop setup  # macOS: grant the desktop worker its permissions, prove a screenshot works
 kanvas-agent version
 ```
 
@@ -163,11 +177,73 @@ Only names and versions are reported, never file contents, keys, browsing histor
 | Machine → Kanvas | Each command's result over HTTPS |
 | Keep-alive | `hello` on connect (version, OS, capabilities, installed runtimes), a heartbeat every 30 s |
 | Streaming output | `shell.exec` with `"stream": true` posts its output in chunks as it runs; Kanvas answering 404 kills the command |
+| Pushed events | `events.subscribe` reads a local Server-Sent Events stream and posts its events as they happen |
 | After a disconnect | Pending commands wait in Kanvas until the machine fetches them again; Kanvas fails a command nobody picked up in time |
 
-Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`. Kanvas drives
-its coding sessions (worktree, opencode under launchd, push) with these. A live event stream from the
-local coding agent, instead of Kanvas polling it, is next.
+Commands today: `shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`,
+`events.subscribe`, `events.unsubscribe`, `desktop.request`. Kanvas drives its coding sessions (worktree, opencode under
+launchd, push) with these.
+
+### Event subscriptions
+
+`events.subscribe` makes the agent follow a Server-Sent Events stream on the machine itself (opencode's
+`GET /api/event`) and push its events to Kanvas, so Kanvas does not hold a worker reading it:
+
+```json
+{"subscription_id": "01J…", "url": "http://127.0.0.1:20000/api/event",
+ "username": "opencode", "password": "…", "max_seconds": 10800}
+```
+
+- Only `http`/`https` on `127.0.0.1`, `::1` or `localhost`; anything else is refused. Redirects are not
+  followed.
+- The first connect is made before answering: a failure is the command's error, success is
+  `{"subscribed": true}` and the stream continues in the background. The same id again is
+  `{"subscribed": true, "already": true}`. At most 32 at once.
+- Complete events only (comment-only ones dropped), batched every 300 ms or at 64 KiB, posted to
+  `POST /v1/runner/subscriptions/{id}/events` as `{"chunk_base64": "…"}`. A 404 or 410 ends the
+  subscription; a 5xx or network error is retried 3 times (1 s, 2 s, 4 s), then that batch is dropped.
+- A dropped stream reconnects (1 s, 2 s, 5 s, then every 10 s); events in the gap are lost.
+- It ends at `max_seconds` (default 10800, max 21600), on `events.unsubscribe`
+  (`{"subscription_id": "…"}` → `{"stopped": true|false}`), or when the service stops.
+- The password and event contents are never logged.
+
+## Desktop worker (NOCA)
+
+On macOS the agent runs NVIDIA NOCA's computer controller, a local HTTPS service that takes screenshots
+and clicks and types, and relays Kanvas's requests to it. Kanvas decides what to do; the agent only keeps
+the controller running and passes requests through.
+
+- Kanvas lists it in hello's `provision` list as `noca`; once installed, the agent starts
+  `computer_controller` as its own child process, bound to **127.0.0.1 only**, with a self-signed TLS cert
+  and a random bearer token kept in `{workspace}/noca/` (0700, files 0600, a new token on every start). Its
+  output goes to `{workspace}/noca/controller.log` (started fresh each time, capped at 20 MB). If it exits
+  it is restarted after 2 s, 5 s, 15 s, then every 30 s; it is stopped with the agent.
+- `desktop.request` relays one call:
+  `{"method": "GET|POST", "path": "/screenshot/", "query": {"display_id": "1"}, "body": {…}|null, "timeout_seconds": 45}`
+  → `{"status": 200, "json": {…}|null, "body_base64": "…"|null, "content_type": "…"}`. Only paths under
+  `/health/`, `/screenshot/`, `/accessibility/`, `/mouse/`, `/keyboard/`, `/actions`, `/artifacts/`; a
+  NOCA error is still a result with its status, and the command fails only when the controller is not
+  running or cannot be reached. Bodies and the token are never logged.
+- Capabilities report a `desktop` worker and `"desktop": {"installed", "running", "ready", "components"}`
+  from NOCA's `/health/ready`, which is how Kanvas tells you what is missing.
+
+Two permissions, for **both** programs (kanvas-agent and NOCA's `computer_controller`), in System
+Settings → Privacy & Security. macOS checks the controller's own identity too, so granting only the agent is
+not enough:
+
+- **Screen Recording** (NOCA's `visual_adapter`): screenshots
+- **Accessibility** (NOCA's `input_backend`): clicks and typing
+
+`kanvas-agent desktop setup` walks through it: it prints the two paths, opens both panes, waits until the
+controller reports ready (showing each component as it changes), then takes one screenshot to prove capture
+works. If that screenshot fails with NOCA's internal error, it names the app that does not answer
+accessibility requests: NOCA v0.0.1 scans every app within the screenshot's deadline, so one app that hangs
+(a web-content helper, in practice) makes every screenshot fail until it is quit.
+
+The agent runs as `ProcessType Interactive`; launchd's default spawn type is refused by ScreenCaptureKit. An
+unsigned or ad-hoc-signed build loses both permissions on every rebuild: remove it with − and add it again.
+Screen Recording often applies only to processes started after it was granted; if `visual_adapter` stays
+`unavailable`, restart the kanvas-agent service.
 
 ## Run it locally
 
@@ -222,3 +298,44 @@ Dependencies beyond the standard library: `github.com/coder/websocket` (Pusher d
 ## License
 
 To be decided.
+
+## Releasing
+
+### Every release
+
+Bump `Version` in `internal/agent/agent.go`, merge to `main`, then on the release Mac:
+
+```bash
+make publish        # make release + a GitHub prerelease v<version> with everything in dist/
+```
+
+`make release` alone builds `dist/` (signed and notarized macOS binaries, Linux binaries, `SHA256SUMS`) without
+publishing; `NOTARIZE=0 make release` signs without notarizing.
+
+### One-time setup on the release Mac
+
+Never commit any of these files: this repository is public.
+
+1. **Developer ID certificate.** Only the Account Holder of the Apple team (Prompt Mine AI LLC, `QT5P9B392U`) can
+   create one. Make the signing request on the release Mac, so its private key never leaves it:
+   ```bash
+   mkdir -p ~/.kanvas-signing && chmod 700 ~/.kanvas-signing && cd ~/.kanvas-signing
+   openssl genrsa -out developer-id.key 2048 && chmod 600 developer-id.key
+   openssl req -new -key developer-id.key -out DeveloperID.certSigningRequest -subj "/CN=Kanvas Agent Developer ID/C=US"
+   ```
+   The Account Holder uploads `DeveloperID.certSigningRequest` at developer.apple.com → Certificates → **+** →
+   **Developer ID Application** (G2 Sub-CA) and sends back the `.cer`.
+2. **Install it** with its private key in the login keychain, plus Apple's G2 intermediate
+   (https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer) when the Mac has only the older one. Use
+   Keychain Access, or `security import` on a `.p12` made from the key and the certificate. Check:
+   ```bash
+   security find-identity -v -p codesigning   # must list "Developer ID Application: Prompt Mine AI LLC (QT5P9B392U)"
+   ```
+3. **Notarization credentials.** An Admin can create them: App Store Connect → Users and Access → Integrations →
+   **Team Keys** → **+**, access **Developer**. Download the `.p8` (Apple shows it once), note its Key ID and the
+   Issuer ID, and store them in the keychain:
+   ```bash
+   xcrun notarytool store-credentials kanvas-notary --key AuthKey_XXXX.p8 --key-id <KEY_ID> --issuer <ISSUER_ID>
+   ```
+   Then keep the `.p8` somewhere safe, outside this repository.
+

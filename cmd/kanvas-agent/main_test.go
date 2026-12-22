@@ -16,6 +16,7 @@ import (
 
 	"github.com/bakaphp/kanvas-agent/internal/agent"
 	"github.com/bakaphp/kanvas-agent/internal/config"
+	"github.com/bakaphp/kanvas-agent/internal/desktop"
 )
 
 const (
@@ -372,5 +373,30 @@ func TestInstallStillSucceedsWhenServiceNeverConnects(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "has not connected yet") {
 		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestDesktopSetupRunsWithTheConfiguredWorkspace(t *testing.T) {
+	var gotRoot string
+	prev := newDesktopSetup
+	newDesktopSetup = func(stdout io.Writer, root string, timeout time.Duration) *desktop.Setup {
+		gotRoot = root
+		return &desktop.Setup{Out: stdout, GOOS: "linux"}
+	}
+	defer func() { newDesktopSetup = prev }()
+	cfgPath := filepath.Join(t.TempDir(), "agent.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"kanvas":"https://k","app_key":"a","machine_token":"t","workspace_root":"/srv/ws"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+
+	if code := run(context.Background(), []string{"desktop", "setup", "--config", cfgPath}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("code %d: %s", code, errOut.String())
+	}
+	if gotRoot != "/srv/ws" || !strings.Contains(out.String(), "macOS-only") {
+		t.Errorf("root = %q, out = %q", gotRoot, out.String())
+	}
+	if code := run(context.Background(), []string{"desktop"}, nil, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "desktop setup") {
+		t.Errorf("bare desktop: code %d, %q", code, errOut.String())
 	}
 }
