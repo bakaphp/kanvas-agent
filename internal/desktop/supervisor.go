@@ -3,9 +3,9 @@
 // requests to it. Kanvas decides what to do; the agent only keeps the
 // controller running and passes requests through.
 //
-// The controller is a child of the agent on purpose: macOS attributes Screen
-// Recording and Accessibility to the responsible process, so the user grants
-// kanvas-agent once instead of a binary that changes with every NOCA release.
+// The controller is a child of the agent, but macOS still checks its own
+// identity for Screen Recording and Accessibility: both binaries need both
+// permissions (`kanvas-agent desktop setup` walks a person through it).
 package desktop
 
 import (
@@ -36,6 +36,9 @@ const (
 	DefaultPort = 48600
 
 	pidFile = "controller.pid"
+	// portFile tells a local client (desktop setup) where the live controller
+	// listens: the preferred port can be taken, so it is not always DefaultPort.
+	portFile = "controller.port"
 	// healthyRun is how long a start must last for the backoff to reset.
 	healthyRun   = 2 * time.Minute
 	checkTimeout = 2 * time.Second
@@ -272,7 +275,7 @@ func (s *Supervisor) runOnce(ctx context.Context, bin string) (replaced bool, er
 	defer deadline.Stop()
 	tick := time.NewTicker(livePoll)
 	defer tick.Stop()
-	for s.live(ctx, inst) != nil {
+	for inst.live(ctx) != nil {
 		select {
 		case err := <-exited:
 			return false, fmt.Errorf("controller exited before it was live (%s)", exitReason(err))
@@ -290,6 +293,8 @@ func (s *Supervisor) runOnce(ctx context.Context, bin string) (replaced bool, er
 		}
 	}
 	s.setUp(inst)
+	_ = writePrivate(filepath.Join(s.Dir, portFile), []byte(strconv.Itoa(port)+"\n"))
+	defer os.Remove(filepath.Join(s.Dir, portFile))
 	s.Logf("desktop: controller is live on 127.0.0.1:%d", port)
 
 	select {
@@ -402,7 +407,7 @@ func (inst *instance) get(ctx context.Context, p string) (*http.Response, error)
 	return inst.client.Do(req)
 }
 
-func (s *Supervisor) live(ctx context.Context, inst *instance) error {
+func (inst *instance) live(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	resp, err := inst.get(ctx, "/health/live")
@@ -429,7 +434,7 @@ type readyBody struct {
 
 // ready reads /health/ready, which answers 503 with the same body while a
 // component is unavailable.
-func (s *Supervisor) ready(ctx context.Context, inst *instance) (bool, map[string]string, error) {
+func (inst *instance) ready(ctx context.Context) (bool, map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	resp, err := inst.get(ctx, "/health/ready")
@@ -460,9 +465,9 @@ func (s *Supervisor) Refresh(ctx context.Context) bool {
 	s.mu.Unlock()
 
 	st := Status{Installed: executable(bin), Components: map[string]string{}}
-	if inst != nil && s.live(ctx, inst) == nil {
+	if inst != nil && inst.live(ctx) == nil {
 		st.Running = true
-		ready, comps, err := s.ready(ctx, inst)
+		ready, comps, err := inst.ready(ctx)
 		if err == nil {
 			st.Ready = ready
 			st.Components = comps

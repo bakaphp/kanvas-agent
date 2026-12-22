@@ -117,6 +117,7 @@ Then start it:
 kanvas-agent run            # stays in the foreground, logs to stderr, Ctrl-C to stop
 kanvas-agent status         # Kanvas URL, app key, machine uuid and name (never the credential)
 kanvas-agent capabilities   # what the machine would report to Kanvas, as JSON
+kanvas-agent desktop setup  # macOS: grant the desktop worker its permissions, prove a screenshot works
 kanvas-agent version
 ```
 
@@ -213,14 +214,23 @@ the controller running and passes requests through.
 - Capabilities report a `desktop` worker and `"desktop": {"installed", "running", "ready", "components"}`
   from NOCA's `/health/ready`, which is how Kanvas tells you what is missing.
 
-Grant **kanvas-agent** (not NOCA) two permissions once, in System Settings → Privacy & Security:
+Two permissions, for **both** programs (kanvas-agent and NOCA's `computer_controller`), in System
+Settings → Privacy & Security. macOS checks the controller's own identity too, so granting only the agent is
+not enough:
 
 - **Screen Recording** (NOCA's `visual_adapter`): screenshots
 - **Accessibility** (NOCA's `input_backend`): clicks and typing
 
-macOS attributes them to the agent because the controller runs as its child. The agent picks the change
-up on its next heartbeat and tells Kanvas. Screen Recording often only applies to processes started after
-it was granted; if `visual_adapter` stays `unavailable`, restart the kanvas-agent service.
+`kanvas-agent desktop setup` walks through it: it prints the two paths, opens both panes, waits until the
+controller reports ready (showing each component as it changes), then takes one screenshot to prove capture
+works. If that screenshot fails with NOCA's internal error, it names the app that does not answer
+accessibility requests: NOCA v0.0.1 scans every app within the screenshot's deadline, so one app that hangs
+(a web-content helper, in practice) makes every screenshot fail until it is quit.
+
+The agent runs as `ProcessType Interactive`; launchd's default spawn type is refused by ScreenCaptureKit. An
+unsigned or ad-hoc-signed build loses both permissions on every rebuild: remove it with − and add it again.
+Screen Recording often applies only to processes started after it was granted; if `visual_adapter` stays
+`unavailable`, restart the kanvas-agent service.
 
 ## Run it locally
 

@@ -23,7 +23,7 @@ import (
 	"github.com/bakaphp/kanvas-agent/internal/pusher"
 )
 
-const Version = "0.3.0-beta"
+const Version = "0.3.1-beta"
 
 const (
 	maxConcurrent  = 8
