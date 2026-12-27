@@ -47,6 +47,8 @@ Usage:
   kanvas-agent capabilities
   kanvas-agent desktop setup [--timeout 5m] [--config PATH]
                        macOS: grant the desktop worker its permissions and prove a screenshot works
+  kanvas-agent coding login --agent <agent id> [--config PATH]
+                       sign that agent in to the ChatGPT plan it codes on; the login stays on this machine
   kanvas-agent version
 `
 
@@ -80,6 +82,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		err = serviceManager(stdout).Status()
 	case "desktop":
 		err = desktopCmd(ctx, args[1:], stdout, stderr)
+	case "coding":
+		err = codingCmd(ctx, args[1:], stdin, stdout, stderr)
 	case "capabilities":
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -470,9 +474,5 @@ func desktopCmd(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	root := config.DefaultWorkspace()
-	if cfg, err := config.Load(*configPath); err == nil {
-		root = cfg.WorkspaceRoot
-	}
-	return newDesktopSetup(stdout, root, *timeout).Execute(ctx)
+	return newDesktopSetup(stdout, workspaceRoot(*configPath), *timeout).Execute(ctx)
 }

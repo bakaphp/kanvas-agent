@@ -5,7 +5,7 @@ A small program you install on a machine (a Linux VM, a Mac mini, later Windows)
 back as they happen, and manage it remotely. Kanvas's agents use it to write code, run builds, use a
 browser or a desktop app on a real machine, with no person at the keyboard.
 
-> **Status:** beta (`0.2.0-beta`). Enrollment, hello/heartbeat, the Pusher doorbell, the first
+> **Status:** beta. Enrollment, hello/heartbeat, the Pusher doorbell, the first
 > command set (`shell.exec`, `fs.read`, `fs.write`, `agent.ping`, `agent.capabilities`), local event
 > subscriptions (`events.subscribe`, `events.unsubscribe`) and the service installer work.
 
@@ -48,7 +48,8 @@ work is a **worker** behind it, and is expected to be replaced as better tools c
 - Each worker has one adapter here that turns it into the same commands and events.
 - The agent tells Kanvas which workers are installed; Kanvas picks by what a machine can do, not by name.
 - Approvals always go through Kanvas, whatever the worker's own approval screen is.
-- Model keys and GitHub tokens come from Kanvas for each task and are not kept on the machine.
+- Model keys and GitHub tokens come from Kanvas for each task and are not kept on the machine. The one
+  exception is a ChatGPT plan login (below): it is made on the machine, stays there, and Kanvas never sees it.
 
 Swapping a worker means a new adapter in this repo. Kanvas and the enrolled machines don't change.
 
@@ -131,6 +132,7 @@ kanvas-agent run            # stays in the foreground, logs to stderr, Ctrl-C to
 kanvas-agent status         # Kanvas URL, app key, machine uuid and name (never the credential)
 kanvas-agent capabilities   # what the machine would report to Kanvas, as JSON
 kanvas-agent desktop setup  # macOS: grant the desktop worker its permissions, prove a screenshot works
+kanvas-agent coding login --agent <agent id>  # sign an agent in to the ChatGPT plan it codes on
 kanvas-agent version
 ```
 
@@ -206,6 +208,20 @@ launchd, push) with these.
 - It ends at `max_seconds` (default 10800, max 21600), on `events.unsubscribe`
   (`{"subscription_id": "…"}` → `{"stopped": true|false}`), or when the service stops.
 - The password and event contents are never logged.
+
+## Coding on a ChatGPT plan
+
+An agent codes with an API key by default. To use a ChatGPT plan instead, sign the agent in on the machine it
+codes on, as the user the service runs as:
+
+```bash
+kanvas-agent coding login --agent <agent id>
+```
+
+It runs opencode's own sign-in: open the link, sign in to ChatGPT and type the code. The login is kept in that
+agent's folder, `{workspace}/agents/<agent id>/worktrees/.home`, so each agent has its own. The command ends with
+the models opencode offers for the plan. In Kanvas, set `CODING_ACCOUNT` to `chatgpt` and `CODING_MODEL` to one of
+them. Run the command again when Kanvas reports that the login no longer works.
 
 ## Desktop worker (NOCA)
 
